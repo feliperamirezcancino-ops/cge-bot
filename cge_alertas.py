@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""
+Alertas de cortes de luz CGE - Talca
+Lee el KMZ público del mapa de afectaciones de CGE, filtra los eventos cercanos
+a Talca (o a cualquier punto que definas) y avisa por Telegram / correo cuando:
+  - aparece un corte nuevo (falla confirmada, sin confirmar o programado)
+  - cambia la cantidad de clientes afectados
+  - cambia la hora estimada de reposición
+  - una falla sin confirmar pasa a confirmada
+  - un corte desaparece del mapa (normalizado)
+  - (opcional) resumen diario
+Solo usa librería estándar de Python 3.9+.
+"""
+import io, json, math, os, re, smtplib, socket, ssl, sys, time, zipfile
+import urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from email.message import EmailMessage
+from pathlib import Path
+
+# ============================ CONFIGURACIÓN ============================
+KMZ_URL = "https://mapa-afectaciones.grupocge.cl/afectaciones/mapa_cge.kmz"
+
+# Zonas a vigilar: nombre, lat, lon, radio en km.
+# Valores por defecto: se usan solo si no existe config_cge.json
+# (edítalo desde la interfaz web o copia config_cge.ejemplo.json).
+ZONAS = [
+    {"nombre": "Talca", "lat": -35.4266, "lon": -71.6554, "radio_km": 9.0},
+    # {"nombre": "Mi casa", "lat": -35.43, "lon": -71.67, "radio_km": 1.0},
+]
+
+# Tipos a notificar (comenta los que no quieras)
+NOMBRES_TIPOS = {
+    "confirmed-outage":   "🔴 Falla confirmada",
+    "unconfirmed-outage": "🟠 Falla sin confirmar",
+    "planned-outage":     "🔵 Corte programado",
+}
+
+AVISAR_CAMBIO_CLIENTES   = True
+UMBRAL_CAMBIO_CLIENTES   = 0.20   # avisa si cambia más de 20 %
+AVISAR_CAMBIO_REPOSICION = True
+AVISAR_NORMALIZADO       = True
+RESUMEN_DIARIO_HORA      = 8      # hora local del resumen diario (None = desactivado)
+INCLUIR_RESUMEN_NACIONAL = True   # en el resumen diario, total país
+
+# Credenciales: variables de entorno o el archivo ~/.config/cge-alertas/cge-alertas.env
+# (líneas CLAVE=valor). Las variables de entorno tienen prioridad.
+ARCHIVO_ENV = Path(os.getenv("CGE_ENV_FILE", Path.home() / ".config" / "cge-alertas" / "cge-alertas.env"))
+if ARCHIVO_ENV.exists():
+    for _l in ARCHIVO_ENV.read_text(encoding="utf-8").splitlines():
+        _l = _l.strip()
+        if _l and not _l.startswith("#") and "=" in _l:
+            _k, _v = _l.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+
+# Telegram: crea el bot con @BotFather y obtén tu chat_id con @userinfobot
+TELEGRAM_TOKEN   = os.getenv("CGE_TG_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("CGE_TG_CHAT", "")
+
+# Correo (opcional). Para Gmail usa una "contraseña de aplicación".
+SMTP_HOST = os.getenv("CGE_SMTP_HOST", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("CGE_SMTP_PORT", "465"))
+SMTP_USER = os.getenv("CGE_SMTP_USER", "")
+SMTP_PASS = os.getenv("CGE_SMTP_PASS", "")
+MAIL_TO   = os.getenv("CGE_MAIL_TO", "")
+
+# Notificación local en el Mac (útil para probar)
+NOTIF_MAC = False
+
+BASE = Path(__file__).resolve().parent
+ESTADO = BASE / "estado_cge.json"
+LOG    = BASE / "cge_alertas.log"
+# ======================================================================
+
+CONFIG = BASE / "config_cge.json"   # lo edita la interfaz web (web_cge.py)
+
+
+def cargar_config():
+    """Aplica config_cge.json (si existe) sobre los valores de arriba."""
+    global ZONAS, TIPOS, AVISAR_CAMBIO_CLIENTES, UMBRAL_CAMBIO_CLIENTES
+    global AVISAR_CAMBIO_REPOSICION, AVISAR_NORMALIZADO, RESUMEN_DIARIO_HORA, INCLUIR_RESUMEN_NACIONAL
+    tipos_activos = list(NOMBRES_TIPOS)
+    if CONFIG.exists():
+        try:
+            c = json.loads(CONFIG.read_text(encoding="utf-8"))
+            ZONAS = c.get("zonas", ZONAS)
+            tipos_activos = c.get("tipos", tipos_activos)
+            AVISAR_CAMBIO_CLIENTES = c.get("avisar_cambio_clientes", AVISAR_CAMBIO_CLIENTES)
+            UMBRAL_CAMBIO_CLIENTES = c.get("umbral_cambio_clientes", UMBRAL_CAMBIO_CLIENTES)
+            AVISAR_CAMBIO_REPOSICION = c.get("avisar_cambio_reposicion", AVISAR_CAMBIO_REPOSICION)
+            AVISAR_NORMALIZADO = c.get("avisar_normalizado", AVISAR_NORMALIZADO)
+            RESUMEN_DIARIO_HORA = c.get("resumen_diario_hora", RESUMEN_DIARIO_HORA)
+            INCLUIR_RESUMEN_NACIONAL = c.get("incluir_resumen_nacional", INCLUIR_RESUMEN_NACIONAL)
+        except Exception as e:
+            print(f"config_cge.json inválido, uso valores del script: {e}", file=sys.stderr)
+    TIPOS = {k: v for k, v in NOMBRES_TIPOS.items() if k in tipos_activos}
+
+
+def config_actual():
+    return {
+        "zonas": ZONAS, "tipos": list(TIPOS),
+        "avisar_cambio_clientes": AVISAR_CAMBIO_CLIENTES,
+        "umbral_cambio_clientes": UMBRAL_CAMBIO_CLIENTES,
+        "avisar_cambio_reposicion": AVISAR_CAMBIO_REPOSICION,
+        "avisar_normalizado": AVISAR_NORMALIZADO,
+        "resumen_diario_hora": RESUMEN_DIARIO_HORA,
+        "incluir_resumen_nacional": INCLUIR_RESUMEN_NACIONAL,
+    }
+
+
+cargar_config()
+
+
+# --- Respaldo DNS: algunos routers no resuelven el dominio GSLB de CGE.
+# Si el DNS local falla, se consulta por DNS-over-HTTPS (Cloudflare 1.1.1.1).
+_getaddrinfo_orig = socket.getaddrinfo
+
+
+def _resolver_doh(host):
+    url = "https://1.1.1.1/dns-query?" + urllib.parse.urlencode({"name": host, "type": "A"})
+    req = urllib.request.Request(url, headers={"accept": "application/dns-json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        resp = json.loads(r.read())
+    ips = [a["data"] for a in resp.get("Answer", []) if a.get("type") == 1]
+    return ips[0] if ips else None
+
+
+def _getaddrinfo_con_respaldo(host, *args, **kwargs):
+    try:
+        return _getaddrinfo_orig(host, *args, **kwargs)
+    except socket.gaierror:
+        if not isinstance(host, str) or re.fullmatch(r"[\d.]+", host):
+            raise
+        ip = _resolver_doh(host)
+        if not ip:
+            raise
+        return _getaddrinfo_orig(ip, *args, **kwargs)
+
+
+socket.getaddrinfo = _getaddrinfo_con_respaldo
+
+
+def log(msg):
+    linea = f"{datetime.now():%Y-%m-%d %H:%M:%S} | {msg}"
+    print(linea)
+    with open(LOG, "a", encoding="utf-8") as f:
+        f.write(linea + "\n")
+
+
+def miles(n):
+    return f"{n:,}".replace(",", ".")
+
+
+def distancia_km(lat1, lon1, lat2, lon2):
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def descargar_kml():
+    req = urllib.request.Request(KMZ_URL, headers={"User-Agent": "Mozilla/5.0 (alertas-cge)"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        datos = r.read()
+        modificado = r.headers.get("Last-Modified", "")
+    with zipfile.ZipFile(io.BytesIO(datos)) as z:
+        nombre = next(n for n in z.namelist() if n.lower().endswith(".kml"))
+        return z.read(nombre).decode("utf-8", errors="replace"), modificado
+
+
+def parsear(kml_texto):
+    """Devuelve lista de eventos: tipo, clientes, reposicion, etiqueta, lat, lon."""
+    kml_texto = re.sub(r'\sxmlns(:\w+)?="[^"]+"', "", kml_texto, count=0)
+    raiz = ET.fromstring(kml_texto.encode("utf-8"))
+    eventos = []
+    for pm in raiz.iter("Placemark"):
+        estilo = (pm.findtext("styleUrl") or "").split("#")[-1]
+        tipo = estilo.split(".")[-1] if estilo else "desconocido"
+        desc = re.sub(r"<[^>]+>", " ", pm.findtext("description") or "")
+        m_cli = re.search(r"afectados:\s*([\d\.]+)", desc, re.I)
+        m_rep = re.search(r"(\d{2}/\d{2}/\d{4}\s+\d{2}:\d{2})", desc)
+        etiqueta = ""
+        for d in pm.iter("Data"):
+            if d.get("name") == "label":
+                etiqueta = (d.findtext("value") or "").strip()
+        coords = (pm.findtext(".//coordinates") or "").strip().split()
+        if not coords:
+            continue
+        lon, lat = map(float, coords[0].split(",")[:2])
+        eventos.append({
+            "tipo": tipo,
+            "clientes": int(m_cli.group(1).replace(".", "")) if m_cli else 0,
+            "reposicion": m_rep.group(1) if m_rep else "",
+            "etiqueta": etiqueta,
+            "lat": lat, "lon": lon,
+            "id": pm.get("id") or f"{lat:.4f},{lon:.4f}",
+        })
+    return eventos
+
+
+def zona_de(ev):
+    """Devuelve (zona más específica, distancia) o (None, None)."""
+    hits = []
+    for z in ZONAS:
+        d = distancia_km(ev["lat"], ev["lon"], z["lat"], z["lon"])
+        if d <= z["radio_km"]:
+            hits.append((z["radio_km"], z["nombre"], d))
+    if not hits:
+        return None, None
+    hits.sort()
+    return hits[0][1], hits[0][2]
+
+
+def fmt_evento(ev, titulo):
+    zona, dist = ev.get("zona"), ev.get("dist")
+    tiempo = ev["etiqueta"].split("/")[-1].strip() if "/" in ev["etiqueta"] else ""
+    mapa = f"https://maps.google.com/?q={ev['lat']},{ev['lon']}"
+    lineas = [
+        f"{titulo}",
+        f"{NOMBRES_TIPOS.get(ev['tipo'], ev['tipo'])} — {zona} ({dist:.1f} km)",
+        f"👥 Clientes afectados: {miles(ev['clientes'])}",
+    ]
+    if tiempo:
+        lineas.append(f"⏱️ Tiempo transcurrido: {tiempo}")
+    if ev["reposicion"]:
+        lineas.append(f"🔧 Reposición estimada: {ev['reposicion']} hrs")
+    lineas.append(f"📍 {mapa}")
+    return "\n".join(lineas)
+
+
+def enviar(texto):
+    ok = False
+    if TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
+        try:
+            data = urllib.parse.urlencode({
+                "chat_id": TELEGRAM_CHAT_ID, "text": texto,
+                "disable_web_page_preview": "true"}).encode()
+            urllib.request.urlopen(
+                f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage", data, timeout=20)
+            ok = True
+        except Exception as e:
+            log(f"ERROR Telegram: {e}")
+    if SMTP_USER and SMTP_PASS and MAIL_TO:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = "⚡ Alerta CGE: " + texto.splitlines()[0][:80]
+            msg["From"], msg["To"] = SMTP_USER, MAIL_TO
+            msg.set_content(texto)
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, context=ssl.create_default_context()) as s:
+                s.login(SMTP_USER, SMTP_PASS)
+                s.send_message(msg)
+            ok = True
+        except Exception as e:
+            log(f"ERROR correo: {e}")
+    if NOTIF_MAC and sys.platform == "darwin":
+        t = texto.replace('"', "'").splitlines()
+        os.system(f'osascript -e \'display notification "{" ".join(t[1:3])}" with title "{t[0]}"\'')
+        ok = True
+    if not ok:
+        log("AVISO (sin canal configurado):\n" + texto)
+
+
+def cargar_estado():
+    if ESTADO.exists():
+        try:
+            return json.loads(ESTADO.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"eventos": {}, "ultimo_resumen": "", "errores_seguidos": 0}
+
+
+def guardar_estado(est):
+    ESTADO.write_text(json.dumps(est, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def resumen(locales, todos):
+    lineas = [f"☀️ Resumen CGE {datetime.now():%d/%m/%Y %H:%M}"]
+    if locales:
+        for ev in sorted(locales, key=lambda e: -e["clientes"]):
+            lineas.append(f"• {NOMBRES_TIPOS.get(ev['tipo'], ev['tipo'])}: {miles(ev['clientes'])} clientes, "
+                          f"{ev['zona']}, reposición {ev['reposicion'] or 's/i'}")
+    else:
+        lineas.append("✅ Sin cortes en tus zonas vigiladas.")
+    if INCLUIR_RESUMEN_NACIONAL:
+        tot = sum(e["clientes"] for e in todos)
+        lineas.append(f"\n🇨🇱 Total CGE país: {len(todos)} eventos, {miles(tot)} clientes")
+    return "\n".join(lineas)
+
+
+def main():
+    est = cargar_estado()
+    try:
+        kml, modificado = descargar_kml()
+        todos = parsear(kml)
+        est["errores_seguidos"] = 0
+    except Exception as e:
+        est["errores_seguidos"] = est.get("errores_seguidos", 0) + 1
+        log(f"ERROR al descargar/leer KMZ ({est['errores_seguidos']}): {e}")
+        if est["errores_seguidos"] == 6:   # ~1 hora fallando
+            enviar(f"⚠️ Alertas CGE: no puedo leer el mapa hace ~1 hora.\n{e}")
+        guardar_estado(est)
+        return
+
+    locales = []
+    for ev in todos:
+        if ev["tipo"] not in TIPOS:
+            continue
+        zona, dist = zona_de(ev)
+        if zona:
+            ev["zona"], ev["dist"] = zona, dist
+            locales.append(ev)
+
+    previos = est["eventos"]
+    actuales = {ev["id"]: ev for ev in locales}
+
+    for k, ev in actuales.items():
+        ant = previos.get(k)
+        if not ant:
+            enviar(fmt_evento(ev, "⚡ NUEVO CORTE"))
+            log(f"Nuevo: {ev['tipo']} {ev['clientes']} cli en {ev['zona']}")
+            continue
+        if ant["tipo"] != ev["tipo"]:
+            enviar(fmt_evento(ev, f"🔄 Cambió de estado (antes: {NOMBRES_TIPOS.get(ant['tipo'], ant['tipo'])})"))
+        elif AVISAR_CAMBIO_CLIENTES and ant["clientes"] and \
+                abs(ev["clientes"] - ant["clientes"]) / ant["clientes"] > UMBRAL_CAMBIO_CLIENTES:
+            enviar(fmt_evento(ev, f"📊 Cambió clientes afectados (antes: {ant['clientes']})"))
+        elif AVISAR_CAMBIO_REPOSICION and ant["reposicion"] != ev["reposicion"] and ev["reposicion"]:
+            enviar(fmt_evento(ev, f"🕒 Nueva hora de reposición (antes: {ant['reposicion'] or 's/i'})"))
+
+    if AVISAR_NORMALIZADO:
+        for k, ant in previos.items():
+            if k not in actuales:
+                enviar(f"✅ NORMALIZADO\n{NOMBRES_TIPOS.get(ant['tipo'], ant['tipo'])} — {ant['zona']}\n"
+                       f"👥 Eran {miles(ant['clientes'])} clientes\n"
+                       f"📍 https://maps.google.com/?q={ant['lat']},{ant['lon']}")
+                log(f"Normalizado: {ant['tipo']} en {ant['zona']}")
+
+    hoy = datetime.now().strftime("%Y-%m-%d")
+    if RESUMEN_DIARIO_HORA is not None and datetime.now().hour >= RESUMEN_DIARIO_HORA \
+            and est.get("ultimo_resumen") != hoy:
+        enviar(resumen(locales, todos))
+        est["ultimo_resumen"] = hoy
+
+    est["eventos"] = actuales
+    est["ultima_lectura"] = modificado
+    guardar_estado(est)
+    log(f"OK: {len(todos)} eventos país, {len(locales)} en zonas vigiladas")
+
+
+if __name__ == "__main__":
+    if "--prueba" in sys.argv:
+        enviar("🧪 Prueba de Alertas CGE Talca: si ves esto, el canal funciona.")
+    else:
+        main()

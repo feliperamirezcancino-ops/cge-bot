@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alertas CGE</title>
+<link rel="stylesheet" href="/vendor/leaflet.css">
+<style>
+  :root {
+    --bg: #f4f3ef; --panel: #fffefb; --ink: #1d1f1e; --muted: #6b6f6a; --line: #e2e0d8;
+    --accent: #1f5f8b; --accent-soft: #e3eef6;
+    --rojo: #c8372d; --naranjo: #d9821e; --azul: #2f6db5; --verde: #2e7d4f;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: var(--bg);
+         display: grid; grid-template-rows: auto 1fr; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 16px; background: var(--panel);
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .01em; }
+  header h1 span { color: var(--muted); font-weight: 500; }
+  .estado { display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 13px; flex: 1; min-width: 200px; }
+  .punto { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .punto.ok { background: var(--verde); } .punto.mal { background: var(--rojo); }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
+           padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: #c9c6bb; }
+  button.primario { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primario:hover { background: #184d72; }
+  button.peligro { color: var(--rojo); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { display: grid; grid-template-columns: 1fr 400px; min-height: 0; }
+  #mapa { min-height: 300px; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  nav { display: flex; border-bottom: 1px solid var(--line); }
+  nav button { flex: 1; border: 0; border-radius: 0; padding: 11px 4px; background: none; color: var(--muted);
+               border-bottom: 2px solid transparent; }
+  nav button.activo { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  .vista { flex: 1; overflow: auto; padding: 14px; display: none; }
+  .vista.activa { display: block; }
+  .ayuda { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  .tarjeta { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; margin-bottom: 10px; background: #fff; }
+  .tarjeta.sel { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+  .fila { display: flex; gap: 8px; align-items: center; }
+  .fila + .fila { margin-top: 8px; }
+  input[type=text], input[type=number], select { font: inherit; border: 1px solid var(--line); border-radius: 6px;
+           padding: 5px 8px; background: #fff; color: var(--ink); min-width: 0; }
+  input[type=text] { flex: 1; font-weight: 600; }
+  input[type=range] { flex: 1; accent-color: var(--accent); }
+  input[type=number] { width: 72px; }
+  .coords { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .icono { border: 0; background: none; padding: 4px 6px; color: var(--muted); }
+  .icono:hover { color: var(--rojo); }
+  .barra { border-top: 1px solid var(--line); padding: 10px 14px; display: none; gap: 8px; align-items: center; background: #fff8e6; }
+  .barra.visible { display: flex; }
+  .barra span { flex: 1; font-size: 13px; }
+  .corte { display: flex; gap: 10px; cursor: pointer; }
+  .corte:hover { border-color: #c9c6bb; }
+  .marca { width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; flex: none; }
+  .corte b { display: block; }
+  .corte small { color: var(--muted); display: block; }
+  .seccion { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 8px; }
+  .seccion:first-child { margin-top: 0; }
+  label.opcion { display: flex; gap: 8px; align-items: center; padding: 6px 0; }
+  label.opcion input { accent-color: var(--accent); width: 16px; height: 16px; }
+  pre { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; margin: 0; color: #333; }
+  pre .err { color: var(--rojo); } pre .nuevo { color: var(--naranjo); } pre .web { color: var(--accent); }
+  .vacio { color: var(--muted); text-align: center; padding: 24px 8px; }
+  .leyenda { background: rgba(255,254,251,.95); padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+             font-size: 12px; line-height: 1.8; }
+  .leyenda i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+  #aviso { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); background: var(--ink); color: #fff;
+           padding: 9px 16px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 2000; max-width: 90vw; }
+  #aviso.visible { opacity: 1; } #aviso.error { background: var(--rojo); }
+  .zona-etiqueta { background: none; border: 0; box-shadow: none; font-weight: 700; color: var(--accent); font-size: 12px;
+                   text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+  .zona-etiqueta::before { display: none; }
+  @media (max-width: 820px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 45vh 1fr; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Alertas CGE <span>· Talca</span></h1>
+  <div class="estado"><span class="punto" id="punto"></span><span id="txtEstado">Cargando…</span></div>
+  <button id="btnRevisar" title="Ejecuta una lectura del mapa de CGE ahora">Revisar ahora</button>
+  <button id="btnPrueba" title="Envía un mensaje de prueba a Telegram">Enviar prueba</button>
+</header>
+<main>
+  <div id="mapa"></div>
+  <aside>
+    <nav>
+      <button data-vista="zonas" class="activo">Zonas</button>
+      <button data-vista="cortes">Cortes <span id="nCortes"></span></button>
+      <button data-vista="ajustes">Ajustes</button>
+      <button data-vista="registro">Registro</button>
+    </nav>
+    <section class="vista activa" id="v-zonas">
+      <p class="ayuda">Haz clic en el mapa para agregar una zona. Arrastra el punto central para moverla.
+        Recibes aviso de cualquier corte que caiga dentro de un círculo.</p>
+      <div id="listaZonas"></div>
+    </section>
+    <section class="vista" id="v-cortes">
+      <p class="ayuda" id="infoCortes"></p>
+      <div id="listaCortes"></div>
+    </section>
+    <section class="vista" id="v-ajustes">
+      <div class="seccion">Tipos de corte que avisan</div>
+      <div id="tipos"></div>
+      <div class="seccion">Cambios en un corte ya avisado</div>
+      <label class="opcion"><input type="checkbox" id="aCli"> Avisar si cambian los clientes afectados en más de
+        <input type="number" id="umbral" min="1" max="500" step="1"> %</label>
+      <label class="opcion"><input type="checkbox" id="aRep"> Avisar si cambia la hora estimada de reposición</label>
+      <label class="opcion"><input type="checkbox" id="aNorm"> Avisar cuando un corte se normaliza</label>
+      <div class="seccion">Resumen diario</div>
+      <label class="opcion">Enviar a las <select id="hora"></select></label>
+      <label class="opcion"><input type="checkbox" id="aNac"> Incluir total de cortes en todo el país</label>
+    </section>
+    <section class="vista" id="v-registro">
+      <p class="ayuda" id="infoRegistro"></p>
+      <pre id="log"></pre>
+    </section>
+    <div class="barra" id="barra">
+      <span>Cambios sin guardar</span>
+      <button id="btnDescartar">Descartar</button>
+      <button class="primario" id="btnGuardar">Guardar</button>
+    </div>
+  </aside>
+</main>
+<div id="aviso"></div>
+
+<script src="/vendor/leaflet.js"></script>
+<script>
+"use strict";
+const COLORES = { "confirmed-outage": "#c8372d", "unconfirmed-outage": "#d9821e", "planned-outage": "#2f6db5" };
+const NOMBRES = { "confirmed-outage": "Falla confirmada", "unconfirmed-outage": "Falla sin confirmar", "planned-outage": "Corte programado" };
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const miles = n => Number(n || 0).toLocaleString("es-CL");
+
+let guardada = null, cfg = null, sel = -1, cortesDatos = [];
+
+async function api(ruta, opciones = {}) {
+  const r = await fetch(ruta, { ...opciones, headers: { "Content-Type": "application/json", "X-CGE": "1" } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Error ${r.status}`);
+  return j;
+}
+function aviso(txt, error = false) {
+  const a = $("#aviso"); a.textContent = txt; a.className = "visible" + (error ? " error" : "");
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => a.className = "", error ? 6000 : 3000);
+}
+
+// ---------------- mapa
+const mapa = L.map("mapa", { zoomControl: true }).setView([-35.4266, -71.6554], 12);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19, attribution: "© OpenStreetMap"
+}).addTo(mapa);
+const capaZonas = L.layerGroup().addTo(mapa), capaCortes = L.layerGroup().addTo(mapa);
+const leyenda = L.control({ position: "bottomleft" });
+leyenda.onAdd = () => {
+  const d = L.DomUtil.create("div", "leyenda");
+  d.innerHTML = Object.entries(NOMBRES).map(([k, v]) => `<div><i style="background:${COLORES[k]}"></i>${v}</div>`).join("");
+  return d;
+};
+leyenda.addTo(mapa);
+
+mapa.on("click", e => {
+  cfg.zonas.push({ nombre: `Zona ${cfg.zonas.length + 1}`, lat: +e.latlng.lat.toFixed(6), lon: +e.latlng.lng.toFixed(6), radio_km: 1 });
+  sel = cfg.zonas.length - 1;
+  cambio(); mostrarVista("zonas");
+  setTimeout(() => { const i = document.querySelector(`[data-i="${sel}"] input[type=text]`); i && (i.focus(), i.select()); }, 0);
+});
+
+function dibujarZonas() {
+  capaZonas.clearLayers();
+  cfg.zonas.forEach((z, i) => {
+    const circ = L.circle([z.lat, z.lon], {
+      radius: z.radio_km * 1000, color: "#1f5f8b", weight: i === sel ? 3 : 1.5,
+      fillColor: "#1f5f8b", fillOpacity: i === sel ? .12 : .06, interactive: false
+    }).addTo(capaZonas);
+    const centro = L.marker([z.lat, z.lon], {
+      draggable: true,
+      icon: L.divIcon({ className: "", iconSize: [14, 14],
+        html: `<div style="width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid #1f5f8b;cursor:move"></div>` })
+    }).addTo(capaZonas);
+    centro.bindTooltip(esc(z.nombre), { permanent: true, direction: "right", className: "zona-etiqueta", offset: [8, 0] });
+    centro.on("drag", e => circ.setLatLng(e.latlng));
+    centro.on("dragend", e => {
+      const p = e.target.getLatLng(); z.lat = +p.lat.toFixed(6); z.lon = +p.lng.toFixed(6); sel = i; cambio();
+    });
+    centro.on("click", () => { sel = i; dibujarZonas(); listaZonas(); mostrarVista("zonas"); });
+  });
+}
+
+function listaZonas() {
+  const cont = $("#listaZonas");
+  if (!cfg.zonas.length) { cont.innerHTML = `<div class="vacio">No hay zonas. Haz clic en el mapa para crear una.</div>`; return; }
+  cont.innerHTML = cfg.zonas.map((z, i) => `
+    <div class="tarjeta${i === sel ? " sel" : ""}" data-i="${i}">
+      <div class="fila">
+        <input type="text" value="${esc(z.nombre)}" maxlength="60" aria-label="Nombre de la zona">
+        <button class="icono" title="Ver en el mapa" data-ac="ver">◎</button>
+        <button class="icono" title="Eliminar zona" data-ac="borrar">✕</button>
+      </div>
+      <div class="fila">
+        <input type="range" min="0.2" max="20" step="0.1" value="${Math.min(z.radio_km, 20)}" aria-label="Radio">
+        <input type="number" min="0.1" max="100" step="0.1" value="${z.radio_km}" aria-label="Radio en km"> km
+      </div>
+      <div class="fila coords">${z.lat.toFixed(5)}, ${z.lon.toFixed(5)}</div>
+    </div>`).join("");
+}
+$("#listaZonas").addEventListener("input", e => {
+  const t = e.target.closest("[data-i]"); if (!t) return;
+  const i = +t.dataset.i, z = cfg.zonas[i];
+  if (e.target.type === "text") z.nombre = e.target.value;
+  else {
+    const v = parseFloat(e.target.value); if (!(v > 0)) return;
+    z.radio_km = v;
+    t.querySelector(e.target.type === "range" ? "input[type=number]" : "input[type=range]").value = v;
+  }
+  sel = i; dibujarZonas(); marcarDirty(); pintarCortes();
+});
+$("#listaZonas").addEventListener("click", e => {
+  const b = e.target.closest("button"), t = e.target.closest("[data-i]"); if (!t) return;
+  const i = +t.dataset.i, z = cfg.zonas[i];
+  if (b?.dataset.ac === "borrar") { cfg.zonas.splice(i, 1); sel = -1; cambio(); return; }
+  if (b?.dataset.ac === "ver") mapa.fitBounds(L.latLng(z.lat, z.lon).toBounds(z.radio_km * 2200));
+  if (sel !== i) { sel = i; dibujarZonas(); document.querySelectorAll(".tarjeta[data-i]").forEach(x => x.classList.toggle("sel", +x.dataset.i === i)); }
+});
+
+// ---------------- ajustes
+const horaSel = $("#hora");
+horaSel.innerHTML = `<option value="">— desactivado —</option>` +
+  Array.from({ length: 24 }, (_, h) => `<option value="${h}">${String(h).padStart(2, "0")}:00</option>`).join("");
+function pintarAjustes() {
+  $("#tipos").innerHTML = Object.entries(NOMBRES).map(([k, v]) => `
+    <label class="opcion"><input type="checkbox" data-tipo="${k}" ${cfg.tipos.includes(k) ? "checked" : ""}>
+    <span class="marca" style="background:${COLORES[k]};margin:0"></span>${v}</label>`).join("");
+  $("#aCli").checked = cfg.avisar_cambio_clientes;
+  $("#umbral").value = Math.round(cfg.umbral_cambio_clientes * 100);
+  $("#aRep").checked = cfg.avisar_cambio_reposicion;
+  $("#aNorm").checked = cfg.avisar_normalizado;
+  horaSel.value = cfg.resumen_diario_hora ?? "";
+  $("#aNac").checked = cfg.incluir_resumen_nacional;
+}
+$("#v-ajustes").addEventListener("change", () => {
+  cfg.tipos = [...document.querySelectorAll("[data-tipo]:checked")].map(x => x.dataset.tipo);
+  cfg.avisar_cambio_clientes = $("#aCli").checked;
+  const u = parseFloat($("#umbral").value); if (u > 0) cfg.umbral_cambio_clientes = u / 100;
+  cfg.avisar_cambio_reposicion = $("#aRep").checked;
+  cfg.avisar_normalizado = $("#aNorm").checked;
+  cfg.resumen_diario_hora = horaSel.value === "" ? null : +horaSel.value;
+  cfg.incluir_resumen_nacional = $("#aNac").checked;
+  marcarDirty(); pintarCortes();
+});
+
+// ---------------- guardar
+function marcarDirty() { $("#barra").classList.toggle("visible", JSON.stringify(cfg) !== JSON.stringify(guardada)); }
+function cambio() { dibujarZonas(); listaZonas(); marcarDirty(); pintarCortes(); }
+function cargarCfg(c) { guardada = c; cfg = structuredClone(c); pintarAjustes(); cambio(); }
+$("#btnDescartar").onclick = () => { sel = -1; cargarCfg(guardada); };
+$("#btnGuardar").onclick = async () => {
+  const b = $("#btnGuardar"); b.disabled = true;
+  try { cargarCfg(await api("/api/config", { method: "PUT", body: JSON.stringify(cfg) })); aviso("Guardado. Se aplica en la próxima lectura."); }
+  catch (e) { aviso(e.message, true); }
+  b.disabled = false;
+};
+addEventListener("beforeunload", e => { if ($("#barra").classList.contains("visible")) e.preventDefault(); });
+
+// ---------------- cortes
+function distKm(a, b, c, d) {
+  const r = Math.PI / 180, x = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(x));
+}
+function zonaDe(ev) {  // misma regla que el script: zona de menor radio que lo contiene
+  let mejor = null;
+  for (const z of cfg.zonas) {
+    const d = distKm(ev.lat, ev.lon, z.lat, z.lon);
+    if (d <= z.radio_km && (!mejor || z.radio_km < mejor.r)) mejor = { n: z.nombre, d, r: z.radio_km };
+  }
+  return mejor;
+}
+function pintarCortes() {
+  if (!cfg) return;
+  capaCortes.clearLayers();
+  const lista = cortesDatos.map(ev => {
+    const z = zonaDe(ev);
+    return { ...ev, z, vig: !!z && cfg.tipos.includes(ev.tipo) };
+  }).sort((a, b) => (b.vig - a.vig) || (b.clientes - a.clientes));
+  lista.forEach(ev => {
+    const m = L.circleMarker([ev.lat, ev.lon], {
+      radius: ev.vig ? 10 : 6 + Math.min(4, Math.log10(ev.clientes + 1)), color: ev.vig ? "#1d1f1e" : "#fff",
+      weight: ev.vig ? 2.5 : 1.5, fillColor: COLORES[ev.tipo] || "#777", fillOpacity: .9
+    }).addTo(capaCortes);
+    m.bindPopup(popup(ev));
+    ev.marker = m;
+  });
+  const vig = lista.filter(e => e.vig);
+  $("#nCortes").textContent = vig.length ? `(${vig.length})` : "";
+  $("#listaCortes").innerHTML = lista.length ? lista.map((ev, i) => `
+    <div class="tarjeta corte" data-c="${i}">
+      <span class="marca" style="background:${COLORES[ev.tipo] || "#777"}"></span>
+      <div><b>${miles(ev.clientes)} clientes · ${esc(NOMBRES[ev.tipo] || ev.tipo)}</b>
+      <small>${ev.vig ? `En tu zona «${esc(ev.z.n)}» (${ev.z.d.toFixed(1)} km)` : ev.z ? `En «${esc(ev.z.n)}», tipo sin aviso` : "Fuera de tus zonas"}</small>
+      ${ev.reposicion ? `<small>Reposición estimada: ${esc(ev.reposicion)}</small>` : ""}
+      ${ev.etiqueta ? `<small>${esc(ev.etiqueta)}</small>` : ""}</div>
+    </div>`).join("") : `<div class="vacio">No hay cortes en el mapa de CGE.</div>`;
+  $("#listaCortes").onclick = e => {
+    const t = e.target.closest("[data-c]"); if (!t) return;
+    const ev = lista[+t.dataset.c]; mapa.setView([ev.lat, ev.lon], Math.max(mapa.getZoom(), 13)); ev.marker.openPopup();
+  };
+}
+function popup(ev) {
+  return `<b>${esc(NOMBRES[ev.tipo] || ev.tipo)}</b><br>${miles(ev.clientes)} clientes afectados` +
+    (ev.reposicion ? `<br>Reposición estimada: ${esc(ev.reposicion)}` : "") +
+    (ev.etiqueta ? `<br><small>${esc(ev.etiqueta)}</small>` : "") +
+    (ev.vig ? `<br><b>Avisa: zona «${esc(ev.z.n)}»</b>` : "");
+}
+async function cargarCortes() {
+  try {
+    const d = await api("/api/cortes");
+    cortesDatos = d.eventos;
+    const tot = cortesDatos.reduce((s, e) => s + e.clientes, 0);
+    $("#infoCortes").textContent = `${cortesDatos.length} cortes en todo CGE (${miles(tot)} clientes). ` +
+      `Los de tus zonas aparecen primero y con borde negro en el mapa.` +
+      (d.modificado ? ` Mapa CGE actualizado: ${new Date(d.modificado).toLocaleString("es-CL")}.` : "");
+    pintarCortes();
+  } catch (e) { $("#infoCortes").textContent = "No se pudo leer el mapa de CGE: " + e.message; }
+}
+
+// ---------------- estado
+function fechaSystemd(ms) {
+  return ms ? new Date(ms).toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" }) : "";
+}
+async function cargarEstado() {
+  try {
+    const e = await api("/api/estado");
+    const ok = e.timer_activo !== false && !e.errores_seguidos;
+    $("#punto").className = "punto " + (ok ? "ok" : "mal");
+    const partes = [];
+    if (e.timer_activo !== null) partes.push(e.timer_activo ? "Vigilando cada 10 min" : "Vigilancia DETENIDA");
+    if (e.ultima) partes.push(`última ${fechaSystemd(e.ultima)}`);
+    if (e.proxima) partes.push(`próxima ${fechaSystemd(e.proxima)}`);
+    if (e.errores_seguidos) partes.push(`${e.errores_seguidos} errores seguidos`);
+    if (!e.telegram) partes.push("Telegram sin configurar");
+    $("#txtEstado").textContent = partes.join(" · ");
+    $("#infoRegistro").textContent = `Últimas ${e.log.length} líneas de cge_alertas.log. Último resumen diario: ${e.ultimo_resumen || "—"}.`;
+    $("#log").innerHTML = e.log.slice().reverse().map(l => {
+      const c = /ERROR|AVISO/.test(l) ? "err" : /Nuevo|Normalizado/.test(l) ? "nuevo" : /WEB:/.test(l) ? "web" : "";
+      return `<span class="${c}">${esc(l)}</span>`;
+    }).join("\n");
+  } catch (err) { $("#txtEstado").textContent = "Sin conexión con el servidor"; $("#punto").className = "punto mal"; }
+}
+
+// ---------------- pestañas y botones
+function mostrarVista(v) {
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("activo", b.dataset.vista === v));
+  document.querySelectorAll(".vista").forEach(s => s.classList.toggle("activa", s.id === "v-" + v));
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => mostrarVista(b.dataset.vista));
+$("#btnPrueba").onclick = async () => {
+  const b = $("#btnPrueba"); b.disabled = true;
+  try { await api("/api/prueba", { method: "POST" }); aviso("Mensaje de prueba enviado a Telegram."); }
+  catch (e) { aviso(e.message, true); }
+  setTimeout(() => b.disabled = false, 3000);
+};
+$("#btnRevisar").onclick = async () => {
+  const b = $("#btnRevisar"); b.disabled = true;
+  try {
+    await api("/api/revisar", { method: "POST" }); aviso("Lectura iniciada…");
+    setTimeout(() => { cargarEstado(); cargarCortes(); b.disabled = false; }, 5000);
+  } catch (e) { aviso(e.message, true); b.disabled = false; }
+};
+
+(async () => {
+  try { cargarCfg(await api("/api/config")); } catch (e) { aviso("No se pudo cargar la configuración: " + e.message, true); return; }
+  if (cfg.zonas.length) {
+    const b = L.latLngBounds([]);
+    cfg.zonas.forEach(z => b.extend(L.latLng(z.lat, z.lon).toBounds(z.radio_km * 2000)));
+    mapa.fitBounds(b, { padding: [20, 20] });
+  }
+  cargarEstado(); cargarCortes();
+  setInterval(cargarEstado, 60000);
+  setInterval(cargarCortes, 180000);
+})();
+</script>
+</body>
+</html>

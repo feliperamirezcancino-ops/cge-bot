@@ -1,0 +1,18 @@
+# Datos de ejecución
+cge_alertas.log
+estado_cge.json
+config_cge.json.tmp
+*.bak-*
+__pycache__/
+# Metadatos de macOS
+._*
+.DS_Store
+# Credenciales (viven en ~/.config/cge-alertas/cge-alertas.env)
+*.env
+# Configuración personal (zonas con tus coordenadas); el repo trae config_cge.ejemplo.json
+config_cge.json
+# Salidas de launchd (macOS)
+launchd.out
+launchd.err
+web.out
+web.err

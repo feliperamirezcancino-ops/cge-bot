@@ -1,0 +1,13 @@
+{
+ "zonas": [
+  {"nombre": "Talca", "lat": -35.4266, "lon": -71.6554, "radio_km": 9.0},
+  {"nombre": "Plaza de Armas", "lat": -35.4264, "lon": -71.6554, "radio_km": 1.0}
+ ],
+ "tipos": ["confirmed-outage", "unconfirmed-outage", "planned-outage"],
+ "avisar_cambio_clientes": true,
+ "umbral_cambio_clientes": 0.2,
+ "avisar_cambio_reposicion": true,
+ "avisar_normalizado": true,
+ "resumen_diario_hora": 8,
+ "incluir_resumen_nacional": true
+}

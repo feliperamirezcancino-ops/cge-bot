@@ -1,0 +1,17 @@
+[Unit]
+Description=Alertas CGE - interfaz web local
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__DIR__
+Environment=CGE_WEB_PUERTO=__PUERTO__
+ExecStart="__PYTHON__" "__DIR__/web_cge.py"
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Alertas CGE - lectura del mapa de cortes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=__DIR__
+ExecStart="__PYTHON__" "__DIR__/cge_alertas.py"
+TimeoutStartSec=120
+UMask=0077
+NoNewPrivileges=yes
