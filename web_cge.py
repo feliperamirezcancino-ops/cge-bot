@@ -60,6 +60,11 @@ def validar_config(c):
         "avisar_normalizado": bool(c.get("avisar_normalizado", True)),
         "resumen_diario_hora": hora,
         "incluir_resumen_nacional": bool(c.get("incluir_resumen_nacional", True)),
+        # Cortes programados (cge.cl): la interfaz aún no los edita, pero se conservan al guardar
+        "programados_activo": bool(c.get("programados_activo", cge.PROGRAMADOS_ACTIVO)),
+        "programados_comunas": [str(x).strip()[:60] for x in c.get("programados_comunas", cge.PROGRAMADOS_COMUNAS) if str(x).strip()],
+        "programados_palabras": [str(x).strip()[:60] for x in c.get("programados_palabras", cge.PROGRAMADOS_PALABRAS) if str(x).strip()],
+        "programados_recordatorio": bool(c.get("programados_recordatorio", cge.PROGRAMADOS_RECORDATORIO)),
     }
 
 

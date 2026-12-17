@@ -9,5 +9,9 @@
  "avisar_cambio_reposicion": true,
  "avisar_normalizado": true,
  "resumen_diario_hora": 8,
- "incluir_resumen_nacional": true
+ "incluir_resumen_nacional": true,
+ "programados_activo": true,
+ "programados_comunas": ["Talca"],
+ "programados_palabras": [],
+ "programados_recordatorio": true
 }

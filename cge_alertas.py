@@ -8,10 +8,12 @@ a Talca (o a cualquier punto que definas) y avisa por Telegram / correo cuando:
   - cambia la hora estimada de reposición
   - una falla sin confirmar pasa a confirmada
   - un corte desaparece del mapa (normalizado)
+  - CGE publica un corte programado en tu comuna (tabla de cge.cl), con
+    recordatorio cuando falten menos de 24 h
   - (opcional) resumen diario
 Solo usa librería estándar de Python 3.9+.
 """
-import io, json, math, os, re, smtplib, socket, ssl, sys, time, zipfile
+import html, io, json, math, os, re, smtplib, socket, ssl, sys, time, unicodedata, zipfile
 import urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -42,6 +44,16 @@ AVISAR_CAMBIO_REPOSICION = True
 AVISAR_NORMALIZADO       = True
 RESUMEN_DIARIO_HORA      = 8      # hora local del resumen diario (None = desactivado)
 INCLUIR_RESUMEN_NACIONAL = True   # en el resumen diario, total país
+
+# Cortes programados con anticipación (tabla publicada en cge.cl).
+# La tabla no trae coordenadas: se filtra por comuna y, opcionalmente, por
+# palabras clave en sector/ubicación (lista vacía = toda la comuna).
+PROGRAMADOS_URL         = "https://www.cge.cl/datos-utiles/cortes-programados/"
+PROGRAMADOS_ACTIVO      = True
+PROGRAMADOS_COMUNAS     = ["Talca"]
+PROGRAMADOS_PALABRAS    = []
+PROGRAMADOS_RECORDATORIO = True   # recordatorio cuando falten menos de 24 h
+PROGRAMADOS_CADA_HORAS  = 3       # la página pesa ~0,9 MB: no se consulta cada 10 min
 
 # Credenciales: variables de entorno o el archivo ~/.config/cge-alertas/cge-alertas.env
 # (líneas CLAVE=valor). Las variables de entorno tienen prioridad.
@@ -79,6 +91,7 @@ def cargar_config():
     """Aplica config_cge.json (si existe) sobre los valores de arriba."""
     global ZONAS, TIPOS, AVISAR_CAMBIO_CLIENTES, UMBRAL_CAMBIO_CLIENTES
     global AVISAR_CAMBIO_REPOSICION, AVISAR_NORMALIZADO, RESUMEN_DIARIO_HORA, INCLUIR_RESUMEN_NACIONAL
+    global PROGRAMADOS_ACTIVO, PROGRAMADOS_COMUNAS, PROGRAMADOS_PALABRAS, PROGRAMADOS_RECORDATORIO
     tipos_activos = list(NOMBRES_TIPOS)
     if CONFIG.exists():
         try:
@@ -91,6 +104,10 @@ def cargar_config():
             AVISAR_NORMALIZADO = c.get("avisar_normalizado", AVISAR_NORMALIZADO)
             RESUMEN_DIARIO_HORA = c.get("resumen_diario_hora", RESUMEN_DIARIO_HORA)
             INCLUIR_RESUMEN_NACIONAL = c.get("incluir_resumen_nacional", INCLUIR_RESUMEN_NACIONAL)
+            PROGRAMADOS_ACTIVO = c.get("programados_activo", PROGRAMADOS_ACTIVO)
+            PROGRAMADOS_COMUNAS = c.get("programados_comunas", PROGRAMADOS_COMUNAS)
+            PROGRAMADOS_PALABRAS = c.get("programados_palabras", PROGRAMADOS_PALABRAS)
+            PROGRAMADOS_RECORDATORIO = c.get("programados_recordatorio", PROGRAMADOS_RECORDATORIO)
         except Exception as e:
             print(f"config_cge.json inválido, uso valores del script: {e}", file=sys.stderr)
     TIPOS = {k: v for k, v in NOMBRES_TIPOS.items() if k in tipos_activos}
@@ -105,6 +122,10 @@ def config_actual():
         "avisar_normalizado": AVISAR_NORMALIZADO,
         "resumen_diario_hora": RESUMEN_DIARIO_HORA,
         "incluir_resumen_nacional": INCLUIR_RESUMEN_NACIONAL,
+        "programados_activo": PROGRAMADOS_ACTIVO,
+        "programados_comunas": PROGRAMADOS_COMUNAS,
+        "programados_palabras": PROGRAMADOS_PALABRAS,
+        "programados_recordatorio": PROGRAMADOS_RECORDATORIO,
     }
 
 
@@ -199,6 +220,123 @@ def parsear(kml_texto):
     return eventos
 
 
+# ------------------------------------------------ cortes programados (cge.cl)
+def _normalizar(s):
+    """Minúsculas y sin tildes, para comparar comunas y palabras clave."""
+    s = unicodedata.normalize("NFD", s or "")
+    return "".join(c for c in s if unicodedata.category(c) != "Mn").lower().strip()
+
+
+def descargar_programados():
+    # La página rechaza (403) clientes que no se identifican como navegador.
+    req = urllib.request.Request(PROGRAMADOS_URL, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                      "(KHTML, like Gecko) Chrome/130.0 Safari/537.36"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        return r.read().decode("utf-8", errors="replace")
+
+
+def parsear_programados(html_texto):
+    """Lee la tabla de cortes programados. Columnas: fecha/hora inicio,
+    fecha/hora término, comuna, sector, ubicación, estado, publicado."""
+    cortes = []
+    for fila in re.findall(r"<tr[^>]*>(.*?)</tr>", html_texto, re.S):
+        celdas = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip()
+                  for c in re.findall(r'<td class="column-\d+">(.*?)</td>', fila, re.S)]
+        if len(celdas) < 9:
+            continue
+        try:
+            inicio = datetime.strptime(f"{celdas[0]} {celdas[1]}", "%d-%m-%Y %H:%M")
+            termino = datetime.strptime(f"{celdas[2]} {celdas[3]}", "%d-%m-%Y %H:%M")
+        except ValueError:
+            continue   # fila con fecha mal escrita: se omite
+        comuna, sector, ubicacion = celdas[4], celdas[5], celdas[6]
+        cortes.append({
+            "id": f"{inicio:%Y%m%d%H%M}|{_normalizar(comuna)}|{_normalizar(sector)}|{_normalizar(ubicacion)}",
+            "inicio": inicio.isoformat(timespec="minutes"),
+            "termino": termino.isoformat(timespec="minutes"),
+            "comuna": comuna, "sector": sector, "ubicacion": ubicacion,
+            "estado": celdas[7], "publicado": celdas[8],
+        })
+    if not cortes:
+        # Si la página carga pero no trae filas, probablemente CGE cambió su formato.
+        raise ValueError("la página de cortes programados no trae la tabla esperada (¿cambió su formato?)")
+    return cortes
+
+
+def programado_vigilado(c):
+    comunas = {_normalizar(x) for x in PROGRAMADOS_COMUNAS}
+    if _normalizar(c["comuna"]) not in comunas:
+        return False
+    if not PROGRAMADOS_PALABRAS:
+        return True   # sin palabras clave: toda la comuna
+    texto = _normalizar(f"{c['sector']} {c['ubicacion']}")
+    return any(_normalizar(p) in texto for p in PROGRAMADOS_PALABRAS if p.strip())
+
+
+def fmt_programado(c, titulo):
+    ini, fin = datetime.fromisoformat(c["inicio"]), datetime.fromisoformat(c["termino"])
+    dias = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+    horario = f"{dias[ini.weekday()]} {ini:%d/%m/%Y} de {ini:%H:%M} a {fin:%H:%M} hrs" \
+        if ini.date() == fin.date() else f"{ini:%d/%m/%Y %H:%M} a {fin:%d/%m/%Y %H:%M} hrs"
+    lineas = [titulo, f"🔵 Corte programado — {c['comuna']}",
+              f"🗓️ {horario}", f"🏘️ Sector: {c['sector']}"]
+    if c["ubicacion"] and _normalizar(c["ubicacion"]) != _normalizar(c["sector"]):
+        lineas.append(f"📍 {c['ubicacion']}")
+    if _normalizar(c["estado"]) != "programada":
+        lineas.append(f"ℹ️ Estado: {c['estado']}")
+    lineas.append(f"🔗 {PROGRAMADOS_URL}")
+    return "\n".join(lineas)
+
+
+def revisar_programados(est, forzar=False):
+    """Avisa cortes programados nuevos y recuerda los que empiezan en < 24 h.
+    Consulta la página cada PROGRAMADOS_CADA_HORAS; el resto de las veces no hace nada."""
+    if not PROGRAMADOS_ACTIVO:
+        return
+    ahora = datetime.now()
+    ultima = est.get("programados_ultima_consulta", "")
+    if not forzar and ultima and \
+            (ahora - datetime.fromisoformat(ultima)).total_seconds() < PROGRAMADOS_CADA_HORAS * 3600:
+        return
+    try:
+        todos = parsear_programados(descargar_programados())
+        est["programados_errores"] = 0
+    except Exception as e:
+        est["programados_errores"] = est.get("programados_errores", 0) + 1
+        log(f"ERROR al leer cortes programados ({est['programados_errores']}): {e}")
+        if est["programados_errores"] == 4:   # ~12 horas fallando
+            enviar(f"⚠️ Alertas CGE: no puedo leer la página de cortes programados hace ~12 horas.\n{e}")
+        # se reintenta en la próxima ejecución del script (10 min), no en 3 horas
+        return
+    est["programados_ultima_consulta"] = ahora.isoformat(timespec="seconds")
+
+    conocidos = est.setdefault("programados", {})
+    vigilados = [c for c in todos if programado_vigilado(c)
+                 and datetime.fromisoformat(c["termino"]) > ahora]   # los ya terminados no se avisan
+    nuevos = 0
+    for c in sorted(vigilados, key=lambda c: c["inicio"]):
+        faltan_h = (datetime.fromisoformat(c["inicio"]) - ahora).total_seconds() / 3600
+        previo = conocidos.get(c["id"])
+        if not previo:
+            enviar(fmt_programado(c, "📅 NUEVO CORTE PROGRAMADO"))
+            log(f"Programado nuevo: {c['comuna']} {c['inicio']} {c['sector']}")
+            # si ya falta menos de un día, este aviso sirve también de recordatorio
+            conocidos[c["id"]] = {**c, "recordado": faltan_h <= 24}
+            nuevos += 1
+        elif PROGRAMADOS_RECORDATORIO and not previo.get("recordado") and 0 < faltan_h <= 24:
+            enviar(fmt_programado(c, "⏰ RECORDATORIO: corte programado en menos de 24 h"))
+            previo["recordado"] = True
+        elif previo.get("estado") != c["estado"]:
+            enviar(fmt_programado(c, f"🔄 Cambió el estado del corte programado (antes: {previo.get('estado')})"))
+            previo["estado"] = c["estado"]
+
+    # Olvida los cortes ya terminados para que el estado no crezca sin límite
+    for k in [k for k, v in conocidos.items() if datetime.fromisoformat(v["termino"]) < ahora]:
+        del conocidos[k]
+    log(f"OK programados: {len(todos)} en la tabla, {len(vigilados)} vigentes vigilados, {nuevos} nuevos")
+
+
 def zona_de(ev):
     """Devuelve (zona más específica, distancia) o (None, None)."""
     hits = []
@@ -290,6 +428,11 @@ def resumen(locales, todos):
 
 def main():
     est = cargar_estado()
+    # Independiente del mapa: si el KMZ falla, igual se revisan los programados.
+    try:
+        revisar_programados(est)
+    except Exception as e:
+        log(f"ERROR inesperado en cortes programados: {e}")
     try:
         kml, modificado = descargar_kml()
         todos = parsear(kml)
