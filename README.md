@@ -70,13 +70,14 @@ En **Ajustes** eliges qué tipos de corte avisan, los umbrales y la hora del res
 |---|---|
 | Probar que llegan los mensajes | Botón **Enviar prueba** en la web, o `python3 cge_alertas.py --prueba` |
 | Forzar una lectura ahora | Botón **Revisar ahora** |
+| Forzar una lectura desde el teléfono | Escríbele **actualiza** a tu bot: lee el mapa y los cortes programados, y te responde siempre |
 | Ver el registro | Pestaña **Registro**, o `tail -f cge_alertas.log` |
 | Cambiar el token o el chat_id | Vuelve a ejecutar `./instalar.sh` |
 | Usar otro puerto para la web | `CGE_WEB_PUERTO=8100 ./instalar.sh` |
 | Actualizar a una versión nueva | `git pull` y luego `./instalar.sh` (conserva tus zonas y credenciales) |
 | Desinstalar | `./instalar.sh --desinstalar` y borra la carpeta |
 
-**Linux:** `systemctl --user status cge-alertas.timer cge-web.service`
+**Linux:** `systemctl --user status cge-alertas.timer cge-web.service cge-telegram.service`
 **macOS:** `launchctl list | grep cgebot`
 
 ## Seguridad
@@ -104,6 +105,7 @@ CGE_MAIL_TO=destino@ejemplo.com
 | `web_cge.py`, `web/` | Interfaz web (Python estándar + [Leaflet](https://leafletjs.com) incluido, mapa © OpenStreetMap) |
 | `config_cge.ejemplo.json` | Zonas y ajustes de ejemplo; tu copia `config_cge.json` no se sube a git |
 | `instalar.sh`, `instalar/` | Instalador y plantillas de systemd / launchd |
+| `telegram_cge.py` | Escucha «actualiza» en Telegram; solo obedece a tu `chat_id` |
 | `cge_alertas.log`, `estado_cge.json` | Registro y estado de la última lectura (se crean solos) |
 
 ## Licencia

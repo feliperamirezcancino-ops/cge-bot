@@ -1,0 +1,16 @@
+[Unit]
+Description=Alertas CGE - escucha «actualiza» en Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__DIR__
+ExecStart="__PYTHON__" "__DIR__/telegram_cge.py"
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

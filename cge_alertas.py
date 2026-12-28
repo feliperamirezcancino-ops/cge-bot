@@ -13,7 +13,7 @@ a Talca (o a cualquier punto que definas) y avisa por Telegram / correo cuando:
   - (opcional) resumen diario
 Solo usa librería estándar de Python 3.9+.
 """
-import html, io, json, math, os, re, smtplib, socket, ssl, sys, time, unicodedata, zipfile
+import fcntl, html, io, json, math, os, re, smtplib, socket, ssl, sys, time, unicodedata, zipfile
 import urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -82,6 +82,7 @@ NOTIF_MAC = False
 BASE = Path(__file__).resolve().parent
 ESTADO = BASE / "estado_cge.json"
 LOG    = BASE / "cge_alertas.log"
+CANDADO = BASE / ".cge_alertas.lock"   # evita dos lecturas a la vez (automática y pedida por Telegram)
 # ======================================================================
 
 CONFIG = BASE / "config_cge.json"   # lo edita la interfaz web (web_cge.py)
@@ -426,11 +427,39 @@ def resumen(locales, todos):
     return "\n".join(lineas)
 
 
-def main():
+def respuesta_actualizacion(est, locales, todos):
+    """Respuesta a «actualiza»: siempre informa, aunque no haya novedades."""
+    lineas = []
+    if locales is None:
+        lineas.append(f"⚠️ {datetime.now():%H:%M} No pude leer el mapa de cortes de CGE. Intenta de nuevo en unos minutos.")
+    else:
+        lineas.append(f"✅ Actualizado {datetime.now():%d/%m %H:%M}")
+        if not locales:
+            lineas.append("Sin cortes en tus zonas.")
+        for ev in sorted(locales, key=lambda e: -e["clientes"]):
+            lineas.append(f"• {ev['zona']}: {NOMBRES_TIPOS.get(ev['tipo'], ev['tipo'])}, {miles(ev['clientes'])} clientes, "
+                          f"reposición {ev['reposicion'] or 's/i'}")
+        lineas.append(f"País: {len(todos)} cortes, {miles(sum(e['clientes'] for e in todos))} clientes")
+    if PROGRAMADOS_ACTIVO:
+        if est.get("programados_errores"):
+            lineas.append("⚠️ No pude leer los cortes programados; se reintentará solo.")
+        else:
+            prog = sorted(est.get("programados", {}).values(), key=lambda c: c["inicio"])
+            lineas.append(f"📅 Programados vigentes: {len(prog)}")
+            for c in prog[:5]:
+                lineas.append(f"• {datetime.fromisoformat(c['inicio']):%d/%m %H:%M} a "
+                              f"{datetime.fromisoformat(c['termino']):%H:%M}, {c['sector'][:120]}")
+            if len(prog) > 5:
+                lineas.append(f"… y {len(prog) - 5} más")
+    return "\n".join(lineas)
+
+
+def main(a_pedido=False):
+    """a_pedido=True: fuerza también los programados y responde con el resultado."""
     est = cargar_estado()
     # Independiente del mapa: si el KMZ falla, igual se revisan los programados.
     try:
-        revisar_programados(est)
+        revisar_programados(est, forzar=a_pedido)
     except Exception as e:
         log(f"ERROR inesperado en cortes programados: {e}")
     try:
@@ -443,6 +472,8 @@ def main():
         if est["errores_seguidos"] == 6:   # ~1 hora fallando
             enviar(f"⚠️ Alertas CGE: no puedo leer el mapa hace ~1 hora.\n{e}")
         guardar_estado(est)
+        if a_pedido:
+            enviar(respuesta_actualizacion(est, None, None))
         return
 
     locales = []
@@ -489,10 +520,14 @@ def main():
     est["ultima_lectura"] = modificado
     guardar_estado(est)
     log(f"OK: {len(todos)} eventos país, {len(locales)} en zonas vigiladas")
+    if a_pedido:
+        enviar(respuesta_actualizacion(est, locales, todos))
 
 
 if __name__ == "__main__":
     if "--prueba" in sys.argv:
         enviar("🧪 Prueba de Alertas CGE Talca: si ves esto, el canal funciona.")
     else:
-        main()
+        with open(CANDADO, "w") as _candado:
+            fcntl.flock(_candado, fcntl.LOCK_EX)   # si hay otra lectura en curso, espera a que termine
+            main(a_pedido="--actualizar" in sys.argv)

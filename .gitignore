@@ -1,6 +1,7 @@
 # Datos de ejecución
 cge_alertas.log
 estado_cge.json
+.cge_alertas.lock
 config_cge.json.tmp
 *.bak-*
 __pycache__/
@@ -16,3 +17,5 @@ launchd.out
 launchd.err
 web.out
 web.err
+telegram.out
+telegram.err

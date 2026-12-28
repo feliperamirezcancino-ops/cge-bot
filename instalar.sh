@@ -22,11 +22,11 @@ plantilla() {  # plantilla <origen> <destino>
 # ------------------------------------------------------------ desinstalar
 if [[ "${1:-}" == "--desinstalar" ]]; then
   if [[ "$SO" == "Linux" ]]; then
-    systemctl --user disable --now cge-alertas.timer cge-web.service 2>/dev/null || true
-    rm -f "$HOME/.config/systemd/user/"{cge-alertas.service,cge-alertas.timer,cge-web.service}
+    systemctl --user disable --now cge-alertas.timer cge-web.service cge-telegram.service 2>/dev/null || true
+    rm -f "$HOME/.config/systemd/user/"{cge-alertas.service,cge-alertas.timer,cge-web.service,cge-telegram.service}
     systemctl --user daemon-reload
   elif [[ "$SO" == "Darwin" ]]; then
-    for p in cl.cgebot.alertas cl.cgebot.web; do
+    for p in cl.cgebot.alertas cl.cgebot.web cl.cgebot.telegram; do
       launchctl unload "$HOME/Library/LaunchAgents/$p.plist" 2>/dev/null || true
       rm -f "$HOME/Library/LaunchAgents/$p.plist"
     done
@@ -90,10 +90,10 @@ verde "Enviado. Deberías ver «🧪 Prueba de Alertas CGE» en Telegram."
 paso "5/5 Dejándolo automático"
 if [[ "$SO" == "Linux" ]]; then
   UD="$HOME/.config/systemd/user"; mkdir -p "$UD"
-  for f in cge-alertas.service cge-alertas.timer cge-web.service; do plantilla "$DIR/instalar/linux/$f" "$UD/$f"; done
+  for f in cge-alertas.service cge-alertas.timer cge-web.service cge-telegram.service; do plantilla "$DIR/instalar/linux/$f" "$UD/$f"; done
   systemctl --user daemon-reload
-  systemctl --user enable --now cge-alertas.timer cge-web.service
-  systemctl --user restart cge-web.service
+  systemctl --user enable --now cge-alertas.timer cge-web.service cge-telegram.service
+  systemctl --user restart cge-web.service cge-telegram.service
   verde "Lectura cada 10 minutos y web activadas (systemd de usuario)."
   if [[ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]]; then
     echo "Para que siga funcionando sin sesión iniciada (p. ej. tras reiniciar), ejecuta una vez:"
@@ -102,7 +102,7 @@ if [[ "$SO" == "Linux" ]]; then
   IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 else
   LA="$HOME/Library/LaunchAgents"; mkdir -p "$LA"
-  for p in cl.cgebot.alertas cl.cgebot.web; do
+  for p in cl.cgebot.alertas cl.cgebot.web cl.cgebot.telegram; do
     plantilla "$DIR/instalar/macos/$p.plist" "$LA/$p.plist"
     launchctl unload "$LA/$p.plist" 2>/dev/null || true
     launchctl load "$LA/$p.plist"
